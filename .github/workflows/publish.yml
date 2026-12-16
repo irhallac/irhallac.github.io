@@ -1,0 +1,89 @@
+name: Publish the website
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Full commit SHA from the private website repository
+        required: true
+        type: string
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
+    steps:
+      - name: Validate the source commit
+        env:
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          if [[ ! "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Provide the full source commit SHA.' >&2
+            exit 1
+          fi
+
+      - name: Check out the private source
+        uses: actions/checkout@v4
+        with:
+          repository: irhallac/personal-site-source
+          ref: ${{ inputs.source_commit }}
+          ssh-key: ${{ secrets.PAGES_SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          path: source
+
+      - name: Collect the public files
+        run: |
+          mkdir public
+          git -C source archive HEAD -- 404.html courses.html index.html miscellany.html \
+            news.html projects.html publications.html research.html robots.txt sitemap.xml style.css assets \
+            | tar -xf - -C public
+          test -z "$(find public -type l -print -quit)"
+          if [[ -e public/assets/images/ibrahim-hallac.jpg ]]; then
+            echo 'The original profile photo is not part of the published site.' >&2
+            exit 1
+          fi
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload the site
+        id: upload
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+          retention-days: 1
+
+      - name: Publish to GitHub Pages
+        id: pages
+        uses: actions/deploy-pages@v5
+
+  cleanup:
+    needs: deploy
+    if: ${{ always() && needs.deploy.outputs.artifact_id != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Remove the uploaded deployment archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.deploy.outputs.artifact_id }}
+        run: gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
